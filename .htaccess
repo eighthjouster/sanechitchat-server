@@ -1,0 +1,23 @@
+# Never served: the settings file and any copy of it (config.php~,
+# config.php.bak, #config.php#: an editor backup would hand out the database
+# password as plain text), the test and Composer files, and every dot file
+# (.htaccess, .user.ini, .gitignore, .phpunit.result.cache, .git).
+# Apache 2.4 reads the first block, 2.2 the second. OpenLiteSpeed ignores
+# all of this; docs/server.md says how to check a host after upload.
+<FilesMatch "^(config.*|.*~|.*\.(bak|save|orig|swp|swo)|#.*#|phpunit\.xml|composer\.(json|lock)|\..*)$">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
+</FilesMatch>
+SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1
+# mod_php only: never print warnings into a response. Guarded, because an
+# unguarded php_flag is "Invalid command" on a host that runs PHP through
+# FastCGI or CGI (cPanel's usual handlers) and turns every URL in the folder
+# into a 500. Those hosts read .user.ini instead.
+<IfModule mod_php.c>
+  php_flag display_errors off
+</IfModule>
