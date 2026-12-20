@@ -12,6 +12,11 @@ address.
   sent. Phones keep what they received.
 - No ads, no tracking, no analytics, no third-party services.
 
+To see one before installing your own, try **Sane-Public**, a public demo
+community run by BlueValente: in the app, enter the address
+`sanechat.potatobreadshop.com/sane-public`. The usual rules hold there too:
+no toxic behavior or harassment, no spam or advertising, and nothing illegal.
+
 The app: [SaneChitChat on the App Store](https://apps.apple.com/us/app/sane-chitchat/id6809558955).
 The Android app is on its way to Google Play. More about the app:
 <https://sanechat.potatobreadshop.com/>.
