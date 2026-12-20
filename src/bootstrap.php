@@ -18,7 +18,7 @@ namespace Sane;
 /** Where config.php lives. SANECHAT_CONFIG lets a second local instance use its own. */
 function configPath(): string
 {
-    return getenv('SANECHAT_CONFIG') ?: __DIR__ . '/../config.php';
+    return getenv('SANECHAT_CONFIG') ?: dirname(__DIR__) . '/config.php';
 }
 
 function uuid(): string

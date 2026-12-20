@@ -16,7 +16,9 @@ namespace Sane;
  */
 final class Setup
 {
-    public const CANNOT_CONNECT = 'SaneChitChat could not connect to that database. Check the name, user and password.';
+    public const CANNOT_CONNECT = 'SaneChitChat could not connect to that database. Check the host, user and password.';
+    public const BAD_HOST = 'That database host is not a host name or address. Use the one your host gave you, often 127.0.0.1 or localhost.';
+    public const BAD_DATABASE = 'Use a database name of up to 64 letters, digits, underscores (_), dollar signs or hyphens, with no spaces.';
     public const CANNOT_CREATE = 'SaneChitChat could not open that database. It does not exist or this database user has no rights on it, and the user may not create it. In your hosting panel, create an empty database, give this user all privileges on it, then try again.';
     public const CANNOT_SAVE = 'SaneChitChat cannot save its settings in this folder. Ask your host to let PHP write to it, then try again.';
     public const SAVE_FAILED = 'SaneChitChat set up the database but could not save its settings file. Ask your host to check the folder, then empty the database and try again.';
@@ -134,9 +136,13 @@ final class Setup
         $ipv6 = preg_match('/^\[?([0-9A-Fa-f:.]{2,45})\]?$/', $f['host'], $m) === 1
             && ($f['host'][0] === '[') === str_ends_with($f['host'], ']')
             && filter_var($m[1], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
-        if (!($ipv6 || preg_match('/^[A-Za-z0-9._-]{1,253}$/', $f['host']))
-            || !preg_match('/^[A-Za-z0-9_$-]{1,64}$/', $f['database'])
-            || $f['user'] === '') {
+        if (!($ipv6 || preg_match('/^[A-Za-z0-9._-]{1,253}$/', $f['host']))) {
+            return self::form($f, self::BAD_HOST, 400);
+        }
+        if (!preg_match('/^[A-Za-z0-9_$-]{1,64}$/', $f['database'])) {
+            return self::form($f, self::BAD_DATABASE, 400);
+        }
+        if ($f['user'] === '') {
             return self::form($f, self::CANNOT_CONNECT, 400);
         }
         // The same rules, in the same order, as Installer::install and
@@ -228,6 +234,19 @@ final class Setup
     }
 
     /**
+     * An example database name for the form's hint, from this folder's name
+     * (the community's address): "sanechitchat_ourclub" for /ourclub. Only
+     * shown as a hint, never filled in: on shared hosting the panel decides
+     * the real name, prefix and all.
+     */
+    private static function exampleDatabaseName(): string
+    {
+        $folder = strtolower(basename(dirname(configPath())));
+        $folder = trim((string) preg_replace('/[^a-z0-9]+/', '_', $folder), '_');
+        return $folder === '' ? 'sanechitchat' : substr('sanechitchat_' . $folder, 0, 40);
+    }
+
+    /**
      * A failed connection whose user and password were accepted but whose
      * database was not: error 1049 ("Unknown database"), or 1044 ("Access
      * denied ... to database"), which is what a user with no rights gets for
@@ -281,15 +300,17 @@ final class Setup
     {
         $v = static fn(string $k, string $default = ''): string => self::e(($f[$k] ?? '') !== '' ? $f[$k] : $default);
         $error = $error === null ? '' : '<p class="error" role="alert">' . self::e($error) . '</p>';
+        $example = self::e(self::exampleDatabaseName());
         return self::html($status, 'Set up SaneChitChat', <<<HTML
 <h1>Set up SaneChitChat</h1>
-<p>Fill this in once. You need a database user from your host. If the database does not exist yet, setup creates it where that user is allowed to; on most shared hosting you create an empty database in the hosting panel first.</p>
+<p>Fill this in once. You need a database user from your host.</p>
 $error
 <form method="post" action="setup.php">
 <fieldset><legend>Database</legend>
 <label>Database host<input name="host" value="{$v('host', '127.0.0.1')}" required autocomplete="off"></label>
 <label>Database port, if your host gave you one<input name="port" value="{$v('port')}" inputmode="numeric" maxlength="5" autocomplete="off"></label>
-<label>Database name<input name="database" value="{$v('database')}" required autocomplete="off"></label>
+<label>Database name<input name="database" value="{$v('database')}" required autocomplete="off" aria-describedby="database-hint"></label>
+<p class="hint" id="database-hint">For example <code>{$example}</code>. If it does not exist yet, setup creates it where your database user may. On most shared hosting, create it in your hosting panel first and use the name the panel shows, which usually starts with your account name.</p>
 <label>Database user<input name="user" value="{$v('user')}" required autocomplete="off"></label>
 <label>Database password<input name="password" type="password" autocomplete="new-password"></label>
 </fieldset>
@@ -318,6 +339,7 @@ fieldset{border:1px solid #d9d4c7;border-radius:.5rem;margin:0 0 1rem;padding:.7
 label{display:block;margin:.5rem 0}
 input{display:block;box-sizing:border-box;width:100%;margin-top:.25rem;padding:.5rem;border:1px solid #d9d4c7;border-radius:.5rem;font-size:1rem;background:#fff;color:inherit}
 .qr{width:14rem;max-width:100%;margin:0 auto 1rem}.qr svg{display:block;width:100%;height:auto;border-radius:.5rem}
+.hint{margin:-.25rem 0 .5rem;font-size:.9rem;color:#5b6157}.hint code{display:inline;padding:0 .2rem;border:0;background:none;white-space:nowrap}
 .error{padding:.75rem;border:1px solid #b5533c;border-radius:.5rem;background:#fff;color:#8a3a26}</style></head>
 <body>
 $inner
