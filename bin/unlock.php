@@ -1,5 +1,5 @@
 <?php
-// SaneChitChat community server. Copyright (C) 2026 BlueValente LLC.
+// SaneChitChat community server. Copyright (C) 2027 BlueValente LLC.
 // SPDX-License-Identifier: GPL-3.0-only
 declare(strict_types=1);
 // php bin/unlock.php <name> [--address <ip>]: clears every lock on that
@@ -20,7 +20,7 @@ if (trim($name) === '' || $address === '' || (isset($argv[2]) && $address === nu
     exit(64);
 }
 $config = require Sane\configPath();
-$db = new Sane\Db($config['dsn'], $config['user'], $config['password']);
+$db = Sane\Db::fromConfig($config);
 if (!Sane\Auth::unlock($db, $name)) {
     fwrite(STDERR, "no one is called $name\n");
     exit(65);

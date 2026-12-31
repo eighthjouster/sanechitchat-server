@@ -1,5 +1,5 @@
 <?php
-// SaneChitChat community server. Copyright (C) 2026 BlueValente LLC.
+// SaneChitChat community server. Copyright (C) 2027 BlueValente LLC.
 // SPDX-License-Identifier: GPL-3.0-only
 declare(strict_types=1);
 namespace Sane;
@@ -28,8 +28,10 @@ final class Setup
     public const BAD_PORT = 'Use a port number from 1 to 65535, or leave the port empty.';
     public const BAD_COMMUNITY = 'Choose a community name of up to 60 characters.';
     public const BAD_MODERATOR = 'Choose a moderator name of 1 to 40 characters.';
+    public const BAD_PREFIX = 'Use up to 20 letters, digits or underscores for the table prefix.';
     public const BAD_PIN = 'Use 4 digits for the PIN.';
     public const PIN_MISMATCH = 'The two PINs are different. Type the same PIN twice.';
+    public const PASSWORD_MISMATCH = 'The two passwords are different. Type the same password twice.';
     public const UNREACHABLE = 'SaneChitChat is set up but could not reach its database';
 
     /**
@@ -61,9 +63,9 @@ final class Setup
     }
 
     /** Connects for setup. A host that never answers gives up after 5 s instead of holding a PHP worker for a minute. */
-    public static function connect(string $dsn, string $user, string $password): Db
+    public static function connect(string $dsn, string $user, string $password, string $prefix = ''): Db
     {
-        return new Db($dsn, $user, $password, [\PDO::ATTR_TIMEOUT => 5]);
+        return new Db($dsn, $user, $password, [\PDO::ATTR_TIMEOUT => 5], $prefix);
     }
 
     /**
@@ -118,17 +120,22 @@ final class Setup
             return self::alreadySetUp($address, 403);
         }
         $f = [];
-        foreach (['host', 'port', 'database', 'user', 'password', 'community', 'moderator', 'pin', 'pin2'] as $k) {
+        foreach (['host', 'port', 'database', 'user', 'password', 'community', 'moderator', 'pin', 'pin2', 'prefix',
+            'kind', 'modpassword', 'modpassword2'] as $k) {
             $f[$k] = is_string($form[$k] ?? null) ? $form[$k] : '';
         }
         $f['host'] = trim($f['host']);
         $f['port'] = trim($f['port']);
         $f['database'] = trim($f['database']);
         $f['user'] = trim($f['user']);
+        $f['prefix'] = trim($f['prefix']);
         // Trimmed as sign-in trims what it is sent (Request::str), or a
         // PIN posted with a line break could never be typed (second sweep L10).
         $f['pin'] = trim($f['pin'], " \t\n\r");
         $f['pin2'] = trim($f['pin2'], " \t\n\r");
+        // A moderator password is taken exactly as typed, nothing trimmed.
+        $f['kind'] = $f['kind'] === 'password' ? 'password' : 'pin';
+        $secret = $f['kind'] === 'password' ? $f['modpassword'] : $f['pin'];
 
         // Host and name go into the DSN, where a ";" would add parameters of
         // the visitor's choosing, so they are held to plain names, or an IPv6
@@ -158,13 +165,30 @@ final class Setup
         } catch (ApiError) {
             return self::form($f, self::BAD_MODERATOR, 400);
         }
-        try {
-            Installer::validateModeratorPin($f['pin']);
-        } catch (ApiError) {
-            return self::form($f, self::BAD_PIN, 400);
+        if ($f['kind'] === 'password') {
+            try {
+                Auth::validatePassword($f['modpassword']);
+            } catch (ApiError $e) {
+                // What is wrong with it: too short, too long, a line break.
+                return self::form($f, $e->getMessage(), 400);
+            }
+            if (!hash_equals($f['modpassword'], $f['modpassword2'])) {
+                return self::form($f, self::PASSWORD_MISMATCH, 400);
+            }
+        } else {
+            try {
+                Installer::validateModeratorPin($f['pin']);
+            } catch (ApiError) {
+                return self::form($f, self::BAD_PIN, 400);
+            }
+            if (!hash_equals($f['pin'], $f['pin2'])) {
+                return self::form($f, self::PIN_MISMATCH, 400);
+            }
         }
-        if (!hash_equals($f['pin'], $f['pin2'])) {
-            return self::form($f, self::PIN_MISMATCH, 400);
+        try {
+            Installer::validateTablePrefix($f['prefix']);
+        } catch (ApiError) {
+            return self::form($f, self::BAD_PREFIX, 400);
         }
         // Optional: a host whose MariaDB is not on 3306 (audit L11).
         $port = null;
@@ -177,7 +201,7 @@ final class Setup
 
         $dsn = Installer::dsn($f['host'], $port, $f['database']);
         try {
-            $target = self::connect($dsn, $f['user'], $f['password']);
+            $target = self::connect($dsn, $f['user'], $f['password'], $f['prefix']);
         } catch (\Throwable $e) {
             self::log($e);
             if (!self::isUnknownDatabase($e)) {
@@ -192,7 +216,7 @@ final class Setup
                 $server = self::connect(Installer::dsn($f['host'], $port, null), $f['user'], $f['password']);
                 $server->pdo->exec('CREATE DATABASE IF NOT EXISTS `' . $f['database'] . '` CHARACTER SET utf8mb4');
                 $server = null;
-                $target = self::connect($dsn, $f['user'], $f['password']);
+                $target = self::connect($dsn, $f['user'], $f['password'], $f['prefix']);
             } catch (\Throwable $e) {
                 self::log($e);
                 return self::form($f, self::CANNOT_CREATE, 400);
@@ -207,7 +231,7 @@ final class Setup
         }
 
         try {
-            Installer::install($target, $community, $f['moderator'], $f['pin']);
+            Installer::install($target, $community, $f['moderator'], $secret, null, $f['kind']);
         } catch (\RuntimeException $e) {
             if ($e->getMessage() === 'already installed') {
                 return self::form($f, self::ALREADY_HOLDS, 409);
@@ -220,7 +244,7 @@ final class Setup
         }
 
         try {
-            Installer::writeConfig($path, $dsn, $f['user'], $f['password']);
+            Installer::writeConfig($path, $dsn, $f['user'], $f['password'], [], $f['prefix']);
         } catch (\RuntimeException $e) {
             self::log($e);
             return self::form($f, self::SAVE_FAILED, 500);
@@ -229,7 +253,8 @@ final class Setup
         return self::html(200, 'Your community is ready',
             '<h1>Your community is ready</h1>'
             . '<p>Open SaneChitChat and enter this address on the Community address screen. On a phone already in a community, go to Settings, then Change community. Sign in as '
-            . self::e(trim($f['moderator'], " \t\n\r")) . ' with the PIN you chose.</p>'
+            . self::e(trim($f['moderator'], " \t\n\r")) . ' with the ' . ($f['kind'] === 'password' ? 'password' : 'PIN')
+            . ' you chose.</p>'
             . self::addressBlock($address));
     }
 
@@ -295,9 +320,12 @@ final class Setup
             . 'To start a new community here, ask your host to empty the database and remove the settings file, then open this page again.</p>');
     }
 
-    /** The form, filled back in with what was sent, except the password and PINs. */
+    /** The form, filled back in with what was sent, except the passwords and PINs. */
     private static function form(array $f, ?string $error, int $status): Response
     {
+        $isPassword = ($f['kind'] ?? '') === 'password';
+        $pinChecked = $isPassword ? '' : ' checked';
+        $passwordChecked = $isPassword ? ' checked' : '';
         $v = static fn(string $k, string $default = ''): string => self::e(($f[$k] ?? '') !== '' ? $f[$k] : $default);
         $error = $error === null ? '' : '<p class="error" role="alert">' . self::e($error) . '</p>';
         $example = self::e(self::exampleDatabaseName());
@@ -313,12 +341,21 @@ $error
 <p class="hint" id="database-hint">For example <code>{$example}</code>. If it does not exist yet, setup creates it where your database user may. On most shared hosting, create it in your hosting panel first and use the name the panel shows, which usually starts with your account name.</p>
 <label>Database user<input name="user" value="{$v('user')}" required autocomplete="off"></label>
 <label>Database password<input name="password" type="password" autocomplete="new-password"></label>
+<label>Table prefix (optional)<input name="prefix" value="{$v('prefix')}" maxlength="20" autocomplete="off" aria-describedby="prefix-hint"></label>
+<p class="hint" id="prefix-hint">Leave empty unless this database is shared with another application.</p>
 </fieldset>
 <fieldset><legend>Community</legend>
 <label>Community name<input name="community" value="{$v('community')}" maxlength="60" placeholder="SaneChitChat"></label>
 <label>Moderator name<input name="moderator" value="{$v('moderator')}" maxlength="40" required autocomplete="off"></label>
-<label>PIN<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required autocomplete="new-password"></label>
-<label>PIN again<input name="pin2" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required autocomplete="new-password"></label>
+<fieldset><legend>Moderator signs in with</legend>
+<label><input name="kind" value="pin" type="radio"$pinChecked> PIN (4 digits)</label>
+<label><input name="kind" value="password" type="radio"$passwordChecked> Password (at least 8 characters)</label>
+</fieldset>
+<p class="hint">Fill in the PIN or the password, whichever you chose.</p>
+<label>PIN<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="new-password"></label>
+<label>PIN again<input name="pin2" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="new-password"></label>
+<label>Password<input name="modpassword" type="password" autocomplete="new-password"></label>
+<label>Password again<input name="modpassword2" type="password" autocomplete="new-password"></label>
 </fieldset>
 <button type="submit">Set up</button>
 </form>
@@ -338,6 +375,7 @@ button{margin-top:.75rem;padding:.6rem 1rem;border:0;border-radius:.5rem;backgro
 fieldset{border:1px solid #d9d4c7;border-radius:.5rem;margin:0 0 1rem;padding:.75rem}
 label{display:block;margin:.5rem 0}
 input{display:block;box-sizing:border-box;width:100%;margin-top:.25rem;padding:.5rem;border:1px solid #d9d4c7;border-radius:.5rem;font-size:1rem;background:#fff;color:inherit}
+input[type=radio]{display:inline;width:auto;margin:0 .4rem 0 0}
 .qr{width:14rem;max-width:100%;margin:0 auto 1rem}.qr svg{display:block;width:100%;height:auto;border-radius:.5rem}
 .hint{margin:-.25rem 0 .5rem;font-size:.9rem;color:#5b6157}.hint code{display:inline;padding:0 .2rem;border:0;background:none;white-space:nowrap}
 .error{padding:.75rem;border:1px solid #b5533c;border-radius:.5rem;background:#fff;color:#8a3a26}</style></head>

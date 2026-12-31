@@ -30,6 +30,21 @@ API version 1 (`apiVersion` in `GET /info`).
   are refused (`400 bad_name`). Names are unique ignoring case and accents.
 - **PINs** are 4 to 8 digits (the apps use 4). Channel **passcodes** are 4 to
   8 digits.
+- **Moderator passwords.** The moderator may sign in with a password instead
+  of a PIN, never both; members always have PINs. A password is at least 8
+  characters and at most 72 bytes (UTF-8), taken exactly as typed (spaces at
+  either end and emoji are part of it), with no line breaks or other control
+  characters (`400 bad_password_shape`, whose message says which: "Use at
+  least 8 characters.", "That password is too long.", "Passwords can't
+  contain line breaks." or "That password has a character that can't be
+  used.").
+- **A password the host requires.** With `moderator_sign_in` set to
+  `'password'`, a moderator who still has a PIN signs in with it, and the
+  `me` object says `"mustChoosePassword": true`. Until they set a password
+  with `POST /me/password`, every other route answers
+  `403 password_needed`; `POST /logout` still works. Wherever a route below takes `{"pin"}` to prove
+  who the caller is, it takes `{"password"}` instead; sending both is
+  `400 bad_request`.
 - **Roles.** Every community has exactly one moderator. Everyone else is a
   member. A member reads and writes only in channels the moderator approved
   them in.
@@ -68,11 +83,22 @@ API version 1 (`apiVersion` in `GET /info`).
 ### `GET /info` (anyone)
 
 ```json
-{"communityId": "…", "communityName": "Our club", "moderatorName": "Ann", "apiVersion": 1}
+{"communityId": "…", "communityName": "Our club", "moderatorName": "Ann", "apiVersion": 1,
+ "moderatorSignIn": "pin", "moderatorPasswordRequired": false,
+ "moderatorPasswordManaged": false, "moderatorHandover": true}
 ```
 
 `communityId` never changes for a community; use it to tell whether an
 address is a different community.
+
+- `moderatorSignIn`: what the moderator signs in with, `pin` or `password`.
+- `moderatorPasswordRequired`: the host requires the moderator to use a
+  password; `POST /me/pin` is refused for the moderator.
+- `moderatorPasswordManaged`: the host checks the moderator's password
+  itself; it cannot be changed through this API (`moderatorSignIn` is then
+  always `password`).
+- `moderatorHandover`: whether the moderator may hand moderation to someone
+  else.
 
 ## Accounts
 
@@ -93,7 +119,9 @@ could be registered now, otherwise `409 name_taken` or `400 bad_name`.
 
 ### `POST /login` (anyone)
 
-Body: `{"username": "Ben", "pin": "4826"}`. Same answer as register.
+Body: `{"username": "Ben", "pin": "4826"}`, or for a moderator with a
+password `{"username": "Ann", "password": "…"}`. Same answer as register.
+Wrong passwords count exactly as wrong PINs do.
 `failedSince` is the number of wrong PINs tried on this account since its
 previous sign-in, so the owner can be told that someone has been guessing.
 `401 bad_credentials` (wrong name or PIN, the same for both), `423 locked`.
@@ -104,8 +132,15 @@ Sent by register, login and every `/sync`:
 
 ```json
 {"userId": "…", "username": "Ben", "isModerator": false, "mustChoosePin": false,
- "failedSince": 0, "failedPinChanges": 0, "failedTotal": 0, "nameWaitSeconds": 0}
+ "secretKind": "pin", "mustChoosePassword": false, "failedSince": 0,
+ "failedPinChanges": 0, "failedTotal": 0, "nameWaitSeconds": 0}
 ```
+
+- `secretKind`: what this person signs in with, `pin` or `password` (only
+  the moderator can have a password).
+- `mustChoosePassword`: the host requires a password and this moderator has a
+  PIN. Ask for a password (`POST /me/password`, with the PIN as `current`)
+  before anything else: every other route answers `403 password_needed`.
 
 - `mustChoosePin`: the moderator reset this person's PIN. Ask them to choose
   a new one (`POST /me/pin`) or keep it (`POST /me/keep-pin`).
@@ -124,7 +159,18 @@ Ends this session. `{"ok": true}`.
 
 Body: `{"oldPin": "4826", "newPin": "7391"}`. Changes the PIN and signs out
 every other session of this person. `403 bad_pin`, `400 bad_pin_shape`,
-`423 locked`.
+`423 locked`. For the moderator, `oldPin` may be their password; the new PIN then replaces the password. For the moderator only:
+`403 password_required` when the host requires a password,
+`403 password_managed` when the host checks it.
+
+### `POST /me/password` (moderator)
+
+Body: `{"current": "4826", "newPassword": "…"}`, where `current` is the
+present PIN or password. The moderator signs in with this password from now
+on, and every other session is signed out. Wrong `current` values count as
+wrong PINs do. `403 bad_pin`, `400 bad_password_shape`, `423 locked`,
+`403 password_managed` (the host checks the password), `403 moderator_only`
+for a member.
 
 ### `POST /me/keep-pin` (member)
 
@@ -330,8 +376,12 @@ All answer `403 not_moderator` to anyone else.
   takes a person out of the community. With `removeMessages`, everything
   they wrote is removed too. `403 cannot_remove_moderator`.
 - `POST /moderation/people/{userId}/make-moderator` with `{"pin"}` (the
-  caller's PIN) hands moderation over to that person. The caller becomes a
-  member. `409 target_must_choose_pin`, `403 bad_pin`, `423 locked`.
+  caller's) hands moderation over to that person, who
+  keeps their own PIN. The caller becomes a member.
+  `409 target_must_choose_pin`, `403 bad_pin`, `423 locked`,
+  `403 handover_off` when the host has turned handing over off,
+  `409 pin_first` when the caller signs in with a password (members keep
+  PINs, so they switch to a PIN with `POST /me/pin` first).
 
 ### Messages and reports
 
@@ -355,7 +405,8 @@ All answer `403 not_moderator` to anyone else.
 - `PUT /moderation/settings` takes any of those three and answers all of
   them. Open chat polling is 2 to 60 seconds, the channel list 5 to 300.
   `400 bad_name`, `400 bad_setting`.
-- `POST /community/delete` with `{"pin", "communityName"}` deletes the whole
+- `POST /community/delete` with `{"pin"}` or `{"password"}`, and
+  `{"communityName"}`, deletes the whole
   community for good. `communityName` must match the community's name
   (`409 name_mismatch`). `403 bad_pin`, `423 locked`.
 

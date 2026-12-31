@@ -1,5 +1,5 @@
 <?php
-// SaneChitChat community server. Copyright (C) 2026 BlueValente LLC.
+// SaneChitChat community server. Copyright (C) 2027 BlueValente LLC.
 // SPDX-License-Identifier: GPL-3.0-only
 declare(strict_types=1);
 namespace Sane;
@@ -61,6 +61,115 @@ final class Auth
             throw new ApiError('bad_pin_shape', 'pin must be 4 to 8 digits', 400);
         }
     }
+    /**
+     * The most bytes a password may have: bcrypt reads only the first 72,
+     * so a longer one is refused rather than quietly cut.
+     */
+    public const MAX_PASSWORD_BYTES = 72;
+
+    /**
+     * Why [password] cannot be a password, or null when it can: at least
+     * [min] characters and at most MAX_PASSWORD_BYTES bytes, taken exactly
+     * as typed (nothing is trimmed: spaces and emoji are part of it), with
+     * no line break or other control character, which no sign-in field
+     * could send back.
+     */
+    public static function passwordProblem(string $password, int $min = 8): ?string
+    {
+        if (preg_match('/[\r\n]/', $password) === 1) {
+            return "Passwords can't contain line breaks.";
+        }
+        if (!mb_check_encoding($password, 'UTF-8') || preg_match('/[\x00-\x1F\x7F]/', $password) === 1) {
+            return "That password has a character that can't be used.";
+        }
+        if (strlen($password) > self::MAX_PASSWORD_BYTES) {
+            return 'That password is too long.';
+        }
+        if (mb_strlen($password) < $min) {
+            return "Use at least $min characters.";
+        }
+        return null;
+    }
+
+    /** A moderator's password: see passwordProblem. */
+    public static function validatePassword(string $password): void
+    {
+        $problem = self::passwordProblem($password);
+        if ($problem !== null) {
+            throw new ApiError('bad_password_shape', $problem, 400);
+        }
+    }
+
+    /**
+     * Whether [user] (a users row) must create a password before anything
+     * else: the moderator still has a PIN where the host requires a
+     * password and does not check it itself. Only POST /me/password and
+     * /logout work for them until they do (App).
+     */
+    public static function mustChoosePassword(array $user, array $options): bool
+    {
+        $policy = self::signInPolicy($options);
+        return ($user['role'] ?? '') === 'moderator'
+            && ($user['secret_kind'] ?? 'pin') !== 'password'
+            && $policy['required'] && !$policy['managed'];
+    }
+
+    /**
+     * How a moderator may sign in, from the config: `moderator_sign_in`
+     * ('either', the default, or 'password'), `moderator_password_check`
+     * (a function the host supplies that answers whether a typed password
+     * is right; when set, the moderator's stored secret is ignored and
+     * cannot be changed in the app) and `moderator_handover` (true by
+     * default). A password the host checks is a password required.
+     *
+     * @return array{required: bool, managed: bool, handover: bool}
+     */
+    public static function signInPolicy(array $options): array
+    {
+        $managed = is_callable($options['moderator_password_check'] ?? null);
+        return [
+            'required' => $managed || ($options['moderator_sign_in'] ?? 'either') === 'password',
+            'managed' => $managed,
+            'handover' => ($options['moderator_handover'] ?? true) !== false,
+        ];
+    }
+
+    /**
+     * The secret a request proves who it is with: the body's `password`,
+     * exactly as sent (up to 200 characters, so a longer one still fails), when there is one, else the
+     * PIN in [pinField] (up to 16, trimmed as before). Never both.
+     */
+    public static function secretOf(Request $req, string $pinField = 'pin'): string
+    {
+        $password = $req->raw('password', 200);
+        $pin = $req->str($pinField, 16);
+        if ($password !== '' && $pin !== '') {
+            throw new ApiError('bad_request', 'send pin or password, not both', 400);
+        }
+        return $password !== '' ? $password : $pin;
+    }
+
+    /**
+     * Whether [secret] is the secret of the person in [userRow] (a users
+     * row). Every check of a person's PIN or password goes through here.
+     * For the moderator, when the host supplies moderator_password_check,
+     * that function decides and the stored hash is ignored; it is never
+     * asked about anyone else.
+     */
+    public function matches(array $userRow, string $secret): bool
+    {
+        // Longer than any password can be: bcrypt would compare only the
+        // first 72 bytes and let a right password with more after it in.
+        if ($secret === '' || strlen($secret) > self::MAX_PASSWORD_BYTES) {
+            return false;
+        }
+        $check = $this->options['moderator_password_check'] ?? null;
+        if (($userRow['role'] ?? '') === 'moderator' && is_callable($check)) {
+            return $check($secret) === true;
+        }
+        return password_verify($secret, $userRow['pin_hash']);
+    }
+
     public static function hashPin(string $pin, ?int $cost = null): string
     {
         return password_hash($pin, PASSWORD_BCRYPT, ['cost' => $cost ?? 10]);
@@ -75,13 +184,19 @@ final class Auth
      * [user] is a users row from userFor(), which adds the wrong-PIN counts
      * as this session sees them (wrong_unseen, wrong_own).
      */
-    public static function meJson(array $user): array
+    public static function meJson(array $user, array $options = []): array
     {
         return [
             'userId' => $user['id'],
             'username' => $user['username'],
             'isModerator' => $user['role'] === 'moderator',
             'mustChoosePin' => (int) $user['must_choose_pin'] === 1,
+            // What this person signs in with: only a moderator may have a
+            // password (POST /me/password).
+            'secretKind' => ($user['secret_kind'] ?? 'pin') === 'password' ? 'password' : 'pin',
+            // The host requires a password and this moderator has a PIN:
+            // the app asks for one before anything else (mustChoosePassword).
+            'mustChoosePassword' => self::mustChoosePassword($user, $options),
             // Wrong PINs tried on this account, at the sign-in screen or as
             // the current PIN on /me/pin, that nobody has acknowledged and
             // no sign-in has reported yet (table wrong_pins). In every
@@ -164,7 +279,8 @@ final class Auth
         return $this->grant($user, $this->issue($id) ?? throw new \RuntimeException('session not issued')) + ['failedSince' => 0];
     }
 
-    public function login(string $username, string $pin, string $addr = ''): array
+    /** [secret] is a PIN or, for a moderator, a password (secretOf). */
+    public function login(string $username, string $secret, string $addr = ''): array
     {
         $user = $this->db->one('SELECT * FROM users WHERE username = ?', [trim($username, " \t\n\r")]);
         $wrong = new ApiError('bad_credentials', 'name and pin do not match', 401);
@@ -173,7 +289,7 @@ final class Auth
         }
         $failedSince = 0;
         $token = null;
-        $result = $this->attempt($user['id'], 'login', static fn(array $row): bool => password_verify($pin, $row['pin_hash']),
+        $result = $this->attempt($user['id'], 'login', fn(array $row): bool => $this->matches($row, $secret),
             function (Db $db, array $row) use (&$token, &$failedSince): void {
                 // Wrong PINs since this account last signed in, so the owner
                 // can be told someone has been guessing (audit A-1): all of
@@ -405,12 +521,50 @@ final class Auth
             if ($row === null) {
                 return false;
             }
-            // Locks only: the addresses it has signed in from stay known.
-            $db->run('UPDATE pin_ladders SET failures = 0, locked_until = NULL, locks = 0 WHERE user_id = ?', [$row['id']]);
-            $db->run('UPDATE users SET acct_failures = 0, acct_window_start = NULL, acct_locked_until = NULL, acct_locks = 0,
-                      failed_joins = 0, join_locked_until = NULL, signins = 0, signins_window_start = NULL WHERE id = ?', [$row['id']]);
+            self::clearLocks($db, $row['id']);
             return true;
         });
+    }
+
+    /** Clears every lock on one account. Locks only: the addresses it has signed in from stay known. */
+    private static function clearLocks(Db $db, string $userId): void
+    {
+        $db->run('UPDATE pin_ladders SET failures = 0, locked_until = NULL, locks = 0 WHERE user_id = ?', [$userId]);
+        $db->run('UPDATE users SET acct_failures = 0, acct_window_start = NULL, acct_locked_until = NULL, acct_locks = 0,
+                  failed_joins = 0, join_locked_until = NULL, signins = 0, signins_window_start = NULL WHERE id = ?', [$userId]);
+    }
+
+    /**
+     * A host's reset of the moderator's sign-in: [secret] (a 4-digit PIN or a
+     * password, by [kind]) replaces whatever the moderator had, every lock is
+     * cleared, and every phone signed in as the moderator is signed out.
+     * Throws RuntimeException('no moderator') when the community has none.
+     */
+    public static function setModeratorSecret(Db $db, string $secret, string $kind, ?int $cost = null): void
+    {
+        if ($kind === 'pin') {
+            Installer::validateModeratorPin($secret);
+        } elseif ($kind === 'password') {
+            self::validatePassword($secret);
+        } else {
+            throw new \InvalidArgumentException('kind is pin or password');
+        }
+        $db->transaction(function (Db $db) use ($secret, $kind, $cost): void {
+            $row = $db->one("SELECT id FROM users WHERE role = 'moderator' ORDER BY created_at LIMIT 1 FOR UPDATE");
+            if ($row === null) {
+                throw new \RuntimeException('no moderator');
+            }
+            $db->run('UPDATE users SET pin_hash = ?, secret_kind = ? WHERE id = ?', [self::hashPin($secret, $cost), $kind, $row['id']]);
+            self::clearLocks($db, $row['id']);
+            $db->run('DELETE FROM sessions WHERE user_id = ?', [$row['id']]);
+            $db->run('DELETE FROM wrong_pins WHERE user_id = ?', [$row['id']]);
+        });
+    }
+
+    /** Signs the moderator out of every phone; nothing else changes. */
+    public static function signOutModerator(Db $db): void
+    {
+        $db->run("DELETE FROM sessions WHERE user_id IN (SELECT id FROM (SELECT id FROM users WHERE role = 'moderator') m)");
     }
 
     /** The length of a sign-in or PIN-change lock after [previous] consecutive ones. */
@@ -421,7 +575,7 @@ final class Auth
 
     public function grant(array $user, string $token): array
     {
-        return ['token' => $token, 'me' => self::meJson($user)];
+        return ['token' => $token, 'me' => self::meJson($user, $this->options)];
     }
 
     /**

@@ -1,5 +1,5 @@
 <?php
-// SaneChitChat community server. Copyright (C) 2026 BlueValente LLC.
+// SaneChitChat community server. Copyright (C) 2027 BlueValente LLC.
 // SPDX-License-Identifier: GPL-3.0-only
 declare(strict_types=1);
 namespace Sane\Handlers;
@@ -59,7 +59,8 @@ final class Account
         $throttle->take($key, Throttle::LOGIN_FAILURES, Throttle::LOGIN_WINDOW, Throttle::LOGIN_WINDOW);
         $wrong = false;
         try {
-            return Response::json((new Auth($db, $options))->login($req->str('username', 80), $req->str('pin', 16),
+            // {username, pin} or {username, password} (a moderator's).
+            return Response::json((new Auth($db, $options))->login($req->str('username', 80), Auth::secretOf($req),
                 Throttle::addressKey($req->remoteAddr)));
         } catch (\Throwable $e) {
             // A wrong PIN keeps its slot, and so does anything that failed
@@ -79,16 +80,33 @@ final class Account
         return Response::json(['ok' => true]);
     }
 
+    /**
+     * A new PIN, after the current one. The current secret may be a
+     * password (up to 200 characters, exactly as typed), and the new PIN
+     * replaces it: secret_kind goes back to 'pin'. Not while the host
+     * requires (403 password_required) or checks (403 password_managed) the
+     * moderator's password.
+     */
     public static function changePin(Db $db, Request $req, array $options): Response
     {
         $auth = new Auth($db, $options);
+        $isModerator = $req->user['role'] === 'moderator';
+        if ($isModerator) {
+            self::refuseManaged($options);
+            if (Auth::signInPolicy($options)['required']) {
+                throw new ApiError('password_required', 'the moderator signs in with a password here', 403);
+            }
+        }
         $newPin = $req->str('newPin', 16);
         Auth::validatePin($newPin);
         // A stolen signed-in phone must not get unlimited guesses at the PIN
         // here: wrong guesses lock PIN changes on the same escalating ladder
         // as sign-ins, but their own one, and the owner is told of them in a
         // count this session cannot acknowledge away (Auth::attempt).
+        // How to read it is decided under the lock, by the row's secret_kind:
+        // a password exactly as sent, up to 200; a PIN trimmed, up to 16.
         $oldPin = $req->str('oldPin', 16);
+        $oldRaw = $req->raw('oldPin', 200);
         // The new hash before the lock (bcrypt is the slow part); then the
         // check of the current PIN, the swap and the sign-out of every other
         // session in one step under the row lock that sign-in holds while it
@@ -101,9 +119,10 @@ final class Account
         }
         $newHash = Auth::hashPin($newPin, $cost);
         $result = $auth->attempt($req->user['id'], 'pin',
-            static fn(array $row) => password_verify($oldPin, $row['pin_hash']),
+            // A password is compared exactly as sent, a PIN trimmed as ever.
+            static fn(array $row) => $auth->matches($row, $row['secret_kind'] === 'password' ? $oldRaw : $oldPin),
             static function (Db $db, array $row) use ($auth, $req, $newHash): void {
-                $db->run('UPDATE users SET pin_hash = ?, must_choose_pin = 0 WHERE id = ?', [$newHash, $row['id']]);
+                $db->run("UPDATE users SET pin_hash = ?, secret_kind = 'pin', must_choose_pin = 0 WHERE id = ?", [$newHash, $row['id']]);
                 $auth->dropSessions($row['id'], $req->user['token_hash']);
             }, $req->user['addr_key'], $req->user['token_hash']);
         if ($result === 'locked') {
@@ -113,6 +132,60 @@ final class Account
             throw new ApiError('bad_pin', 'that is not the current pin', 403);
         }
         return Response::json(['ok' => true]);
+    }
+
+    /**
+     * The moderator signs in with a password from now on, instead of their
+     * PIN or the password they had: {current, newPassword}, where current is
+     * the present PIN or password. On the same guess budget as /me/pin, and
+     * like it, signs out every other session. Members keep PINs.
+     */
+    public static function changePassword(Db $db, Request $req, array $options): Response
+    {
+        if ($req->user['role'] !== 'moderator') {
+            throw new ApiError('moderator_only', 'only the moderator may sign in with a password', 403);
+        }
+        self::refuseManaged($options);
+        $auth = new Auth($db, $options);
+        // One character over the limit, so a longer one is refused, not cut.
+        $newPassword = $req->raw('newPassword', 201);
+        Auth::validatePassword($newPassword);
+        $current = $req->str('current', 200);
+        $currentRaw = $req->raw('current', 200);
+        // Refused before the bcrypt, as /me/pin is.
+        if ($auth->isLocked($req->user['id'], $req->user['addr_key'])) {
+            throw new ApiError('locked', 'too many attempts; try again later', 423);
+        }
+        $cost = isset($options['pin_cost']) ? (int) $options['pin_cost'] : null;
+        $newHash = Auth::hashPin($newPassword, $cost);
+        // The check, the swap and the sign-out of every other session in one
+        // step under the row lock, as changePin does (second sweep H1).
+        $result = $auth->attempt($req->user['id'], 'pin',
+            static fn(array $row) => $auth->matches($row, $row['secret_kind'] === 'password' ? $currentRaw : $current),
+            static function (Db $db, array $row) use ($auth, $req, $newHash): void {
+                // Handed over since the request was checked.
+                if ($row['role'] !== 'moderator') {
+                    throw new ApiError('moderator_only', 'only the moderator may sign in with a password', 403);
+                }
+                $db->run("UPDATE users SET pin_hash = ?, secret_kind = 'password', must_choose_pin = 0 WHERE id = ?",
+                    [$newHash, $row['id']]);
+                $auth->dropSessions($row['id'], $req->user['token_hash']);
+            }, $req->user['addr_key'], $req->user['token_hash']);
+        if ($result === 'locked') {
+            throw new ApiError('locked', 'too many attempts; try again later', 423);
+        }
+        if ($result === 'wrong') {
+            throw new ApiError('bad_pin', 'that is not the current pin or password', 403);
+        }
+        return Response::json(['ok' => true]);
+    }
+
+    /** 403 password_managed when the host checks the moderator's password: nothing to change here. */
+    private static function refuseManaged(array $options): void
+    {
+        if (Auth::signInPolicy($options)['managed']) {
+            throw new ApiError('password_managed', 'the password is managed by the community\'s host', 403);
+        }
     }
 
     /**
@@ -196,7 +269,7 @@ final class Account
         if ($req->user['role'] === 'moderator') {
             throw new ApiError('moderator_deletes_community', 'the moderator deletes the community instead', 409);
         }
-        $pin = $req->str('pin', 16);
+        $pin = Auth::secretOf($req);
         $auth = new Auth($db, $options);
         // The same guess budget as /me/pin: a stolen signed-in phone must not
         // get free guesses at the PIN here either.
@@ -204,7 +277,7 @@ final class Account
             throw new ApiError('locked', 'too many attempts; try again later', 423);
         }
         $result = $auth->attempt($req->user['id'], 'pin',
-            static fn(array $row) => password_verify($pin, $row['pin_hash']),
+            static fn(array $row) => $auth->matches($row, $pin),
             static function (Db $db, array $row): void {
                 // Read again under the row lock: a handover that landed since
                 // the request was checked makes this person the moderator.

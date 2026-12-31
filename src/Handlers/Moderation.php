@@ -1,5 +1,5 @@
 <?php
-// SaneChitChat community server. Copyright (C) 2026 BlueValente LLC.
+// SaneChitChat community server. Copyright (C) 2027 BlueValente LLC.
 // SPDX-License-Identifier: GPL-3.0-only
 declare(strict_types=1);
 namespace Sane\Handlers;
@@ -70,8 +70,9 @@ final class Moderation
 
     /**
      * The moderator hands moderation to someone else, after showing their
-     * PIN. One moderator per community, so the caller becomes a member in
-     * the same step. Roles are read afresh on every request, so it holds
+     * PIN; one with a password switches to a PIN first (409 pin_first), as
+     * members keep PINs. The new moderator keeps their own PIN. One moderator
+     * per community, so the caller becomes a member in the same step. Roles are read afresh on every request, so it holds
      * from the next one on, /info's moderatorName included.
      *
      * The person must still be here (not removed), not be the caller, and be
@@ -80,9 +81,20 @@ final class Moderation
      */
     public static function makeModerator(Db $db, Request $req, array $options): Response
     {
+        // A host may turn this off (moderator_handover).
+        if (!Auth::signInPolicy($options)['handover']) {
+            throw new ApiError('handover_off', 'handing moderation over is turned off in this community', 403);
+        }
         $userId = $req->params['userId'];
         $me = $req->user;
-        $pin = $req->str('pin', 16);
+        // Members keep PINs, so a moderator with a password moves back to a
+        // PIN first: the caller becomes a member. Before the secret is
+        // looked at, so it costs no guess; read again under the lock below.
+        $pinFirst = new ApiError('pin_first', 'switch to a PIN before handing over moderation', 409);
+        if (($me['secret_kind'] ?? 'pin') === 'password') {
+            throw $pinFirst;
+        }
+        $pin = Auth::secretOf($req);
         // Checked before the PIN too, so a stale list does not cost a guess.
         self::checkHandover($db, $userId, $me['id']);
         $auth = new Auth($db, $options);
@@ -90,7 +102,13 @@ final class Moderation
             throw new ApiError('locked', 'too many attempts; try again later', 423);
         }
         $result = $auth->attempt($me['id'], 'pin',
-            static fn(array $row) => password_verify($pin, $row['pin_hash']),
+            static function (array $row) use ($auth, $pin, $pinFirst): bool {
+                // Thrown, not answered false: the rollback records no guess.
+                if ($row['secret_kind'] === 'password') {
+                    throw $pinFirst;
+                }
+                return $auth->matches($row, $pin);
+            },
             static function (Db $db, array $row) use ($userId): void {
                 // Under the caller's row lock, then the target's: removal and
                 // sign-in take that one, so neither interleaves with this.
@@ -277,8 +295,8 @@ final class Moderation
             $db->one('SELECT id FROM users WHERE id = ? FOR UPDATE', [$userId]);
             // The hash first, then the flag, in one transaction: a flag without a changed
             // PIN would prompt someone whose old PIN still works.
-            $db->run('UPDATE users SET pin_hash = ?, must_choose_pin = 1, acct_failures = 0, acct_window_start = NULL,
-                      acct_locked_until = NULL, acct_locks = 0 WHERE id = ?', [$hash, $userId]);
+            $db->run("UPDATE users SET pin_hash = ?, secret_kind = 'pin', must_choose_pin = 1, acct_failures = 0, acct_window_start = NULL,
+                      acct_locked_until = NULL, acct_locks = 0 WHERE id = ?", [$hash, $userId]);
             $db->run('UPDATE pin_ladders SET failures = 0, locked_until = NULL, locks = 0 WHERE user_id = ?', [$userId]);
             (new Auth($db, $options))->dropSessions($userId);
         });

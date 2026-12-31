@@ -1,12 +1,12 @@
 <?php
-// SaneChitChat community server. Copyright (C) 2026 BlueValente LLC.
+// SaneChitChat community server. Copyright (C) 2027 BlueValente LLC.
 // SPDX-License-Identifier: GPL-3.0-only
 declare(strict_types=1);
 namespace Sane;
 
 final class Schema
 {
-    public const VERSION = 7;
+    public const VERSION = 8;
     public const TABLES = ['reports', 'removed_messages', 'reactions', 'message_images', 'messages', 'purged_messages', 'memberships',
         'channels', 'sessions', 'attempts', 'pin_ladders', 'wrong_pins', 'users', 'settings'];
 
@@ -32,6 +32,11 @@ final class Schema
      * moderator lets them change again. For Auth::RENAME_WAIT after
      * name_changed_at the moderator is shown the old name, the person
      * cannot change again, and nobody else can take the old name.
+     *
+     * Schema 8: secret_kind, whether pin_hash holds the hash of a PIN or of
+     * a password. Only a moderator may have a password (Auth::secretOf,
+     * POST /me/password); everyone else, and everyone already there when
+     * the column came, has 'pin'.
      */
     /** Table name => its CREATE TABLE IF NOT EXISTS, so Migrate can make only the new ones. */
     public static function statements(): array
@@ -43,6 +48,7 @@ final class Schema
                id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
                username VARCHAR(40) COLLATE utf8mb4_unicode_520_ci NULL UNIQUE,
                pin_hash VARCHAR(255) NOT NULL,
+               secret_kind ENUM('pin','password') NOT NULL DEFAULT 'pin',
                role ENUM('member','moderator') NOT NULL DEFAULT 'member',
                must_choose_pin TINYINT(1) NOT NULL DEFAULT 0,
                failed_joins INT NOT NULL DEFAULT 0,
@@ -221,7 +227,7 @@ final class Schema
     /** What each table must have, for Installer's check below. */
     public const COLUMNS = [
         'settings' => ['k', 'value'],
-        'users' => ['id', 'username', 'pin_hash', 'role', 'must_choose_pin',
+        'users' => ['id', 'username', 'pin_hash', 'secret_kind', 'role', 'must_choose_pin',
             'failed_joins', 'join_locked_until', 'acct_failures', 'acct_window_start', 'acct_locked_until', 'acct_locks',
             'acct_failed_at', 'failed_total', 'signins', 'signins_window_start', 'removed_name', 'removed_at', 'removed_seq',
             'previous_name', 'name_changed_at', 'created_at'],
@@ -253,7 +259,9 @@ final class Schema
      */
     public static function verify(Db $db): void
     {
-        foreach (self::COLUMNS as $table => $cols) {
+        foreach (self::COLUMNS as $name => $cols) {
+            // A name passed as a value, so Db's rewrite cannot prefix it.
+            $table = $db->table($name);
             $have = array_map('strtolower', array_column($db->all(
                 'SELECT column_name AS c FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ?',
                 [$table]), 'c'));

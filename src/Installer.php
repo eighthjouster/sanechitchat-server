@@ -1,5 +1,5 @@
 <?php
-// SaneChitChat community server. Copyright (C) 2026 BlueValente LLC.
+// SaneChitChat community server. Copyright (C) 2027 BlueValente LLC.
 // SPDX-License-Identifier: GPL-3.0-only
 declare(strict_types=1);
 namespace Sane;
@@ -10,6 +10,14 @@ final class Installer
     {
         if (!Text::isPrintableName($name, 60)) {
             throw new ApiError('bad_name', 'community name must be 1 to 60 printable characters', 400);
+        }
+    }
+
+    /** Up to 20 letters, digits or underscores; empty means no prefix. Used by setup.php and install.php. */
+    public static function validateTablePrefix(string $prefix): void
+    {
+        if (!preg_match('/^[A-Za-z0-9_]{0,20}\z/', $prefix)) { // \z: $ also matches before a final line break
+            throw new ApiError('bad_prefix', 'Use up to 20 letters, digits or underscores for the table prefix.', 400);
         }
     }
 
@@ -49,9 +57,14 @@ final class Installer
             . ($database === null ? '' : "dbname=$database;") . 'charset=utf8mb4';
     }
 
-    /** Creates the schema, settings and the moderator. Returns the community id. */
+    /**
+     * Creates the schema, settings and the moderator. Returns the community
+     * id. [kind] is what the moderator signs in with: 'pin' ([secret] is 4
+     * digits) or 'password' ([secret] as Auth::passwordProblem allows, kept
+     * exactly as given).
+     */
     public static function install(Db $db, string $communityName, string $moderator,
-        string $pin, ?int $pinCost = null): string
+        string $secret, ?int $pinCost = null, string $kind = 'pin'): string
     {
         if (Schema::isInstalled($db)) {
             throw new \RuntimeException('already installed');
@@ -63,7 +76,13 @@ final class Installer
         $communityName = $trimmed === '' ? 'SaneChitChat' : $trimmed; // not ?:, which would turn "0" into SaneChitChat
         self::validateCommunityName($communityName);
         Auth::validateUsername($moderator);
-        self::validateModeratorPin($pin);
+        if ($kind === 'password') {
+            Auth::validatePassword($secret);
+        } elseif ($kind === 'pin') {
+            self::validateModeratorPin($secret);
+        } else {
+            throw new \InvalidArgumentException("kind is 'pin' or 'password'");
+        }
         // Every statement is CREATE TABLE IF NOT EXISTS, so this finishes a
         // schema an interrupted first install left half made (measured: with
         // a plain CREATE TABLE gated on `settings` existing, a database holding
@@ -73,7 +92,7 @@ final class Installer
         Schema::verify($db);
         $id = uuid();
         try {
-            return $db->transaction(function (Db $db) use ($id, $communityName, $moderator, $pin, $pinCost) {
+            return $db->transaction(function (Db $db) use ($id, $communityName, $moderator, $secret, $pinCost, $kind) {
             // First statement and the real refusal: a plain INSERT of the
             // community id, which only one installer can win. The
             // isInstalled() check above is only the fast path (measured: five
@@ -86,8 +105,8 @@ final class Installer
             $db->setSetting('last_purge_at', Clock::now());
             $db->setSetting('poll_active_chat_seconds', '4');
             $db->setSetting('poll_channel_list_seconds', '15');
-            $db->run("INSERT INTO users (id, username, pin_hash, role, created_at) VALUES (?, ?, ?, 'moderator', ?)",
-                [uuid(), trim($moderator), Auth::hashPin($pin, $pinCost), Clock::now()]);
+            $db->run("INSERT INTO users (id, username, pin_hash, secret_kind, role, created_at) VALUES (?, ?, ?, ?, 'moderator', ?)",
+                [uuid(), trim($moderator), Auth::hashPin($secret, $pinCost), $kind, Clock::now()]);
             return $id;
             });
         } catch (\PDOException $e) {
@@ -106,10 +125,12 @@ final class Installer
      * concatenation.
      */
     public static function writeConfig(string $path, string $dsn, string $user, string $password,
-        array $corsOrigins = []): void
+        array $corsOrigins = [], string $tablePrefix = ''): void
     {
         $php = "<?php\nreturn " . var_export([
             'dsn' => $dsn, 'user' => $user, 'password' => $password, 'pin_cost' => 10,
+            // Put before every table name; empty unless the database is shared.
+            'table_prefix' => $tablePrefix,
             // Web pages allowed to call the API from a browser (CORS), as
             // exact origins such as 'http://localhost:8099'. The apps need none.
             'cors_origins' => array_values($corsOrigins),

@@ -1,5 +1,5 @@
 <?php
-// SaneChitChat community server. Copyright (C) 2026 BlueValente LLC.
+// SaneChitChat community server. Copyright (C) 2027 BlueValente LLC.
 // SPDX-License-Identifier: GPL-3.0-only
 declare(strict_types=1);
 namespace Sane;
@@ -50,6 +50,17 @@ final class Request
         // Whitespace only: PHP's default trim() also strips NUL, which would
         // let "name\0" past the control-character checks as "name".
         return is_string($v) ? mb_substr(trim($v, " \t\n\r"), 0, $max) : '';
+    }
+
+    /**
+     * Body field [key] exactly as sent, nothing trimmed, cut to [max]
+     * characters; '' when absent or not a string. For passwords, which are
+     * taken exactly as typed: spaces at either end are part of them.
+     */
+    public function raw(string $key, int $max): string
+    {
+        $v = $this->json[$key] ?? '';
+        return is_string($v) ? mb_substr($v, 0, $max) : '';
     }
 
     public function bearer(): ?string

@@ -1,5 +1,5 @@
 <?php
-// SaneChitChat community server. Copyright (C) 2026 BlueValente LLC.
+// SaneChitChat community server. Copyright (C) 2027 BlueValente LLC.
 // SPDX-License-Identifier: GPL-3.0-only
 declare(strict_types=1);
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
@@ -8,10 +8,14 @@ require __DIR__ . '/../src/bootstrap.php';
 // Every value-taking option is declared with one colon (required value):
 // getopt's "optional value" form (::) only binds a value written as
 // --opt=value and silently turns `--name "Dev community"` into false.
-$opts = getopt('', ['db:', 'host:', 'port:', 'user:', 'password:', 'moderator:', 'pin:', 'name:', 'create-db', 'config:', 'cors-origins:']);
-foreach (['db', 'moderator', 'pin'] as $required) {
-    if (!isset($opts[$required]) || !is_string($opts[$required])) {
-        fwrite(STDERR, "usage: install.php --db NAME --moderator NAME --pin DIGITS [--name \"Community\"] [--host 127.0.0.1] [--port 3306] [--user root] [--password root] [--create-db] [--config path] [--cors-origins http://localhost:8099,...]\n");
+$opts = getopt('', ['db:', 'host:', 'port:', 'user:', 'password:', 'moderator:', 'pin:', 'moderator-password:', 'name:', 'create-db', 'config:', 'cors-origins:', 'prefix:']);
+// The moderator signs in with a PIN (--pin) or a password
+// (--moderator-password, kept exactly as given): one of the two.
+$hasPin = is_string($opts['pin'] ?? null);
+$hasModPassword = is_string($opts['moderator-password'] ?? null);
+foreach (['db', 'moderator'] as $required) {
+    if (!isset($opts[$required]) || !is_string($opts[$required]) || $hasPin === $hasModPassword) {
+        fwrite(STDERR, "usage: install.php --db NAME --moderator NAME (--pin DIGITS | --moderator-password TEXT) [--name \"Community\"] [--host 127.0.0.1] [--port 3306] [--user root] [--password root] [--create-db] [--prefix p_] [--config path] [--cors-origins http://localhost:8099,...]\n");
         exit(64);
     }
 }
@@ -42,6 +46,14 @@ if (is_file($configPath)) {
     exit(65);
 }
 
+$prefix = $str('prefix', '');
+try {
+    Sane\Installer::validateTablePrefix($prefix);
+} catch (Sane\ApiError $e) {
+    fwrite(STDERR, $e->getMessage() . "\n");
+    exit(65);
+}
+
 $port = null;
 if (isset($opts['port'])) {
     if (!is_string($opts['port']) || !ctype_digit($opts['port']) || (int) $opts['port'] < 1 || (int) $opts['port'] > 65535) {
@@ -58,16 +70,17 @@ try {
         $root = new PDO(preg_replace('/dbname=[^;]*;/', '', $dsn), $user, $password, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
         $root->exec("CREATE DATABASE IF NOT EXISTS `$dbName` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
     }
-    $db = new Sane\Db($dsn, $user, $password);
-    $id = Sane\Installer::install($db, $str('name', 'SaneChat'), $opts['moderator'], $opts['pin']);
+    $db = new Sane\Db($dsn, $user, $password, [], $prefix);
+    $id = Sane\Installer::install($db, $str('name', 'SaneChat'), $opts['moderator'],
+        $hasPin ? $opts['pin'] : $opts['moderator-password'], null, $hasPin ? 'pin' : 'password');
 } catch (Sane\ApiError|RuntimeException $e) {
     // One readable line and a usage-style exit code. Uncaught, PHP prints a
-    // stack trace whose arguments include the moderator's PIN.
+    // stack trace whose arguments include the moderator's PIN or password.
     fwrite(STDERR, $e->getMessage() . "\n");
     exit(65);
 }
 try {
-    Sane\Installer::writeConfig($configPath, $dsn, $user, $password, $corsOrigins);
+    Sane\Installer::writeConfig($configPath, $dsn, $user, $password, $corsOrigins, $prefix);
 } catch (RuntimeException $e) {
     fwrite(STDERR, "installed community $id but could not write $configPath; empty the database and try again\n");
     exit(73);

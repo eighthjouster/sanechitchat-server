@@ -1,5 +1,5 @@
 <?php
-// SaneChitChat community server. Copyright (C) 2026 BlueValente LLC.
+// SaneChitChat community server. Copyright (C) 2027 BlueValente LLC.
 // SPDX-License-Identifier: GPL-3.0-only
 declare(strict_types=1);
 namespace Sane\Handlers;
@@ -23,13 +23,13 @@ final class Community
      * there); docs/server.md says how the host starts again.
      *
      * Asks for the community's name, typed (compared as names are, see
-     * Text::foldName), as well as the PIN: this cannot be undone, and a
+     * Text::foldName), as well as the PIN (or password): this cannot be undone, and a
      * stolen signed-in phone must not do it with a PIN guess alone.
      */
     public static function delete(Db $db, Request $req, array $options): Response
     {
         $me = $req->user;
-        $pin = $req->str('pin', 16);
+        $pin = Auth::secretOf($req);
         $typed = trim($req->str('communityName', 200), " \t\n\r");
         $name = $db->setting('community_name') ?? 'SaneChitChat';
         // Before the PIN, so a typo in the name does not cost a guess.
@@ -41,7 +41,7 @@ final class Community
             throw new ApiError('locked', 'too many attempts; try again later', 423);
         }
         $result = $auth->attempt($me['id'], 'pin',
-            static fn(array $row) => password_verify($pin, $row['pin_hash']),
+            static fn(array $row) => $auth->matches($row, $pin),
             static function (Db $db, array $row): void {
                 // Handed over since the request was checked: no longer theirs to delete.
                 if ($row['role'] !== 'moderator') {

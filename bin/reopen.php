@@ -1,5 +1,5 @@
 <?php
-// SaneChitChat community server. Copyright (C) 2026 BlueValente LLC.
+// SaneChitChat community server. Copyright (C) 2027 BlueValente LLC.
 // SPDX-License-Identifier: GPL-3.0-only
 declare(strict_types=1);
 // php bin/reopen.php --yes: after the moderator deleted the community (every
@@ -14,7 +14,7 @@ if (($argv[1] ?? '') !== '--yes') {
 }
 $path = Sane\configPath();
 $config = require $path;
-$db = new Sane\Db($config['dsn'], $config['user'], $config['password']);
+$db = Sane\Db::fromConfig($config);
 if ($db->setting('community_deleted_at') === null) {
     fwrite(STDERR, "this community was not deleted; nothing done\n");
     exit(65);

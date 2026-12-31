@@ -1,5 +1,5 @@
 <?php
-// SaneChitChat community server. Copyright (C) 2026 BlueValente LLC.
+// SaneChitChat community server. Copyright (C) 2027 BlueValente LLC.
 // SPDX-License-Identifier: GPL-3.0-only
 declare(strict_types=1);
 // Open to anyone until setup is done: no warning, path or database detail may
@@ -24,7 +24,7 @@ try {
     if (is_file(Sane\configPath())) {
         try {
             $config = require Sane\configPath();
-            $db = new Sane\Db($config['dsn'], $config['user'], $config['password']);
+            $db = Sane\Db::fromConfig($config);
         } catch (\Throwable $e) {
             error_log('sanechat setup: ' . get_class($e) . ': ' . $e->getMessage());
         }

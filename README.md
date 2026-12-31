@@ -52,8 +52,9 @@ Download the latest release from the
 3. **Open `https://example.org/ourclub/setup.php`** and fill it in, in one
    sitting: the first person to submit the form becomes the moderator. It
    asks for the database (host, name, user, password), a name for the
-   community, and the moderator's name and PIN. The PIN is exactly 4 digits,
-   as in the app. Setup creates the tables and writes `config.php`.
+   community, and the moderator's name and PIN (or a password; see "A password
+   for the moderator" below). The PIN is exactly 4 digits, as in the app.
+   Setup can also take a table prefix (see "Sharing a database"). Setup creates the tables and writes `config.php`.
 4. **Sign in.** Setup shows your community's address and a QR code. In the
    app, on the Community address screen, type the address or tap **Scan a
    code**, then sign in with the moderator name and PIN.
@@ -88,8 +89,41 @@ Instead of the setup page, with shell access:
 
 ```bash
 php bin/install.php --db NAME --user USER --password PASSWORD \
-  --moderator "Your name" --pin 1234 --name "Our club" [--host 127.0.0.1] [--port 3306] [--create-db]
+  --moderator "Your name" --pin 1234 --name "Our club" [--host 127.0.0.1] [--port 3306] [--create-db] [--prefix p_]
 ```
+
+With `--moderator-password TEXT` in place of `--pin 1234`, the moderator signs
+in with a password.
+
+## Sharing a database
+
+By default the tables have plain names (`users`, `messages`, and so on), which
+is right when the database is yours alone. If you must share one database with
+something else, give setup a **table prefix** (up to 20 letters, digits or
+underscores, for example `club_`). It is optional, and it goes in
+`config.php` as `table_prefix`. Two communities need two installs, each in its
+own folder with its own `config.php` and its own prefix. Never point two
+installs at the same prefix.
+
+## A password for the moderator
+
+The moderator may sign in with a password instead of a PIN, never both.
+Members always have PINs. A password is at least 8 characters and at most 72
+bytes, with no line breaks, used exactly as typed. Choose it at setup (the "password" choice, or `--moderator-password`),
+or switch later in the app. This needs app version 1.1.0 or later.
+
+Three settings in `config.php` shape it (see `config.example.php`):
+
+- `moderator_sign_in`: `'either'` (the default) lets the moderator choose a
+  PIN or a password. `'password'` allows a password only: a moderator who
+  still has a PIN signs in with it once more and must create a password
+  before doing anything else.
+- `moderator_password_check`: `null` by default. A host that keeps the
+  moderator's password itself can set a function that takes the typed password
+  and returns true when it is right. The stored password is then ignored and
+  the app cannot change it.
+- `moderator_handover`: `true` by default. Set it to `false` and the
+  moderator cannot hand moderation over to someone else.
 
 ## Running it
 
@@ -97,10 +131,9 @@ php bin/install.php --db NAME --user USER --password PASSWORD \
   database and `config.php`.
 - **Old messages** are purged by the server as it runs. `php bin/purge.php`
   exists for a daily cron entry as a backstop; nothing depends on it.
-- **A moderator who cannot sign in.** Wrong PINs lock sign-in for a while (at
-  most an hour). With shell access, `php bin/unlock.php "<name>"` clears the
-  locks on that account. Nobody can reset the moderator's PIN: if it is lost,
-  the only way back is a new install.
+- **A moderator who cannot sign in.** Wrong PINs or passwords lock sign-in
+  for a while (at most an hour). With shell access, `php bin/unlock.php
+  "<name>"` clears the locks on that account.
 - **A deleted community.** A moderator can delete the whole community from
   the app. It then keeps only a marker, so nobody can set up a new community
   over it from `setup.php`. To start again in the same folder:
@@ -109,12 +142,22 @@ php bin/install.php --db NAME --user USER --password PASSWORD \
   names, messages and photos for the time the server holds them. Tell them
   who runs the community and how to reach you.
 
+## The moderator forgot the PIN or password
+
+With shell access, run `php bin/reset-moderator-sign-in.php` in the folder. It
+asks whether to set a PIN or a password, then reads the new one twice from a
+hidden prompt. It signs the moderator out everywhere and clears every lock;
+the moderator signs in again with the new one. It refuses when
+`moderator_password_check` is set (change the password where the host keeps
+it).
+
 ## Upgrading
 
 1. Back up the database and `config.php`.
 2. Upload the new release over the old files. Keep your `config.php`.
 3. Run `php bin/migrate.php` in the folder. It brings the database to the new
-   version's schema, and does nothing when there is nothing to do.
+   version's schema (now schema 8, which adds moderator passwords), and does
+   nothing when there is nothing to do.
 
 ## Writing your own client
 
@@ -132,7 +175,7 @@ which are not part of this repository; the test suite is kept with them.
 
 ## License
 
-Copyright (C) 2026 BlueValente LLC.
+Copyright (C) 2027 BlueValente LLC.
 
 This program is free software: you can redistribute it and/or modify it under
 the terms of the GNU General Public License, version 3, as published by the

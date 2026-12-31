@@ -1,5 +1,5 @@
 <?php
-// SaneChitChat community server. Copyright (C) 2026 BlueValente LLC.
+// SaneChitChat community server. Copyright (C) 2027 BlueValente LLC.
 // SPDX-License-Identifier: GPL-3.0-only
 declare(strict_types=1);
 namespace Sane\Handlers;
@@ -36,7 +36,7 @@ final class Sync
         $me = $req->user['id'];
         $cutoff = Purge::cutoff();
 
-        return $db->transaction(function (Db $db) use ($since, $me, $cutoff, $req) {
+        return $db->transaction(function (Db $db) use ($since, $me, $cutoff, $req, $options) {
             // First read in the transaction fixes the snapshot; see A2 for why this
             // counter, read here, is a safe cursor.
             $cursor = (int) $db->setting('seq');
@@ -63,7 +63,7 @@ final class Sync
                 'cursor' => $cursor,
                 'more' => false,
                 'reset' => $reset,
-                'me' => Auth::meJson($req->user),
+                'me' => Auth::meJson($req->user, $options),
                 'poll' => [
                     'activeChatSeconds' => (int) ($db->setting('poll_active_chat_seconds') ?? 4),
                     'channelListSeconds' => (int) ($db->setting('poll_channel_list_seconds') ?? 15),

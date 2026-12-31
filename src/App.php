@@ -1,5 +1,5 @@
 <?php
-// SaneChitChat community server. Copyright (C) 2026 BlueValente LLC.
+// SaneChitChat community server. Copyright (C) 2027 BlueValente LLC.
 // SPDX-License-Identifier: GPL-3.0-only
 declare(strict_types=1);
 namespace Sane;
@@ -35,6 +35,7 @@ final class App
         ['PUT',  '#^/moderation/settings\z#',            [Moderation::class, 'putSettings'], 'moderator'],
         ['POST', '#^/moderation/members\z#',             [Moderation::class, 'decide'], 'moderator'],
         ['POST', '#^/me/pin\z#',      [Account::class, 'changePin'], 'user'],
+        ['POST', '#^/me/password\z#', [Account::class, 'changePassword'], 'user'],
         ['POST', '#^/me/name\z#',     [Account::class, 'changeName'], 'user'],
         ['POST', '#^/me/keep-pin\z#', [Account::class, 'keepPin'],   'user'],
         ['POST', '#^/me/failed-seen\z#', [Account::class, 'failedSeen'], 'user'],
@@ -54,6 +55,12 @@ final class App
         ['GET',  '#^/messages/(?<msgId>[a-z0-9-]{1,36})/image\z#',   [Messages::class, 'image'], 'user'],
         ['PUT',  '#^/reactions/(?<msgId>[a-z0-9-]{1,36})\z#',    [Reactions::class, 'put'],  'user'],
         ['GET',  '#^/sync\z#',                             [Sync::class, 'get'],       'user'],
+    ];
+
+    /** What a moderator who must create a password may still do. */
+    private const BEFORE_PASSWORD = [
+        [Account::class, 'changePassword'],
+        [Account::class, 'logout'],
     ];
 
     public function __construct(public readonly Db $db, public readonly array $options = []) {}
@@ -180,6 +187,13 @@ final class App
                     }
                     if ($auth === 'moderator' && $req->user['role'] !== 'moderator') {
                         return Response::error('not_moderator', 'moderator only', 403);
+                    }
+                    // The host requires a password and this moderator still
+                    // has a PIN: creating one, or signing out, is all they
+                    // may do until they have (Auth::mustChoosePassword).
+                    if (!in_array($handler, self::BEFORE_PASSWORD, true)
+                        && Auth::mustChoosePassword($req->user, $this->options)) {
+                        return Response::error('password_needed', 'create a password before anything else', 403);
                     }
                 }
                 return $handler($this->db, $req, $this->options);
